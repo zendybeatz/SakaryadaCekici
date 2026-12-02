@@ -133,4 +133,60 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:8px;justify-content:space-between}
 .crumb a{color:var(--dim)}
 .prose{max-width:760px;color:var(--muted);font-size:19px}
 .prose p{margin:0 0 16px}
-@media (max-width:640px){.topbar a{font-size:22px}.hnav nav{display:none}.arrow.next{left:80px}}
+
+.lb{display:none}
+@media (max-width:640px){
+  .wrap{padding:0 16px}
+  section{padding-top:56px}
+  .topbar .wrap{padding-top:6px;padding-bottom:6px;font-size:13px}
+  .topbar a{font-size:22px}
+  header .wrap{flex-wrap:nowrap;padding-top:12px;padding-bottom:12px;gap:12px}
+  .brand{gap:10px;min-width:0}
+  .logo{width:42px;height:42px;flex:0 0 42px}
+  .brand b{font-size:22px;white-space:nowrap}
+  .brand small{font-size:11px;letter-spacing:1.5px;white-space:nowrap}
+  .hnav nav{display:none}
+  .hnav .pill{width:48px;min-height:48px;padding:0;border-radius:50%;flex:0 0 48px}
+  .hnav .pill .ptxt{display:none}
+  .ticker a{padding:10px 18px;font-size:16px}
+  .ticker{margin-bottom:12px}
+  .slider{border-radius:22px}
+  .slide{min-height:0;padding:20px 20px 88px;gap:20px}
+  .slide .media{order:-1;flex:1 1 100%}
+  .slide .media img{max-width:none;aspect-ratio:16/10;border-radius:16px}
+  .slide .copy{flex:1 1 100%;gap:14px;width:100%}
+  .slide h1,.slide h2{font-size:clamp(38px,11.5vw,50px)}
+  .slide p{font-size:17px}
+  .chip{font-size:13px;padding:6px 12px}
+  .btns{width:100%;flex-direction:column;gap:10px;margin-top:4px}
+  .btns .btn{width:100%;min-height:52px;font-size:17px;padding:0 18px;text-align:center}
+  .stats{gap:10px}
+  .stat{padding:16px}.stat b{font-size:34px}
+  .arrow{bottom:20px;width:44px;height:44px}.arrow.prev{left:20px}.arrow.next{left:72px}
+  .dots{right:20px;bottom:34px}
+  h2{font-size:clamp(32px,9.5vw,40px)}
+  .head{margin-bottom:16px}
+  .card{flex-basis:78%;min-height:0;padding:22px}.card h3{font-size:28px}
+  .case{flex-basis:70%}
+  .panel{border-radius:22px;padding:28px 18px}
+  .why .box{padding:24px;border-radius:20px}.why .big{padding:28px}.why .big h3{font-size:38px}
+  .steps{gap:8px}.steps div{padding-top:14px;padding-bottom:10px}.steps b{font-size:44px}
+  .dgrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .dgrid a{padding:14px;font-size:17px}
+  summary{font-size:17px}
+  .addr .box{padding:26px 20px;border-radius:20px}
+  .addr .box p{font-size:18px}
+  .mapcard{min-height:220px;border-radius:20px}
+  .cta{border-radius:22px;padding:32px 22px}
+  .cta .tel{font-size:36px;min-height:64px;padding:0 20px;width:100%}
+  footer{padding-bottom:110px}
+  footer .wrap{flex-direction:column}
+  .prose{font-size:17px}
+  .float{left:0;right:0;bottom:0;flex-direction:row;gap:10px;padding:10px 12px calc(10px + env(safe-area-inset-bottom));background:rgba(14,16,19,.96);border-top:1px solid var(--line);backdrop-filter:blur(8px)}
+  .float a{flex:1;width:auto;height:52px;border-radius:14px;gap:8px;font-weight:700;font-size:18px;box-shadow:none}
+  .lb{display:inline}
+  .float .fw{background:var(--text)}
+}
+
+.float a{text-decoration:none}
+.float a:hover{color:var(--bg)}
