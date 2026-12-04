@@ -19,7 +19,8 @@ section{padding-top:80px}
 header .wrap{display:flex;flex-wrap:wrap;gap:16px;align-items:center;justify-content:space-between;padding-top:18px;padding-bottom:18px}
 .brand{display:flex;align-items:center;gap:12px;text-decoration:none;color:var(--text)}
 .brand:hover{color:var(--text)}
-.logo{width:46px;height:46px;border-radius:12px;background:var(--amber);display:flex;align-items:center;justify-content:center}
+.logo{height:46px;border-radius:10px;background:#000;display:flex;overflow:hidden}
+.logo img{height:100%;width:auto;display:block}
 .brand b{display:block;font-family:'Barlow Condensed',sans-serif;font-size:28px;letter-spacing:1px;line-height:1}
 .brand small{display:block;font-size:13px;letter-spacing:2px;color:var(--dim)}
 .hnav{display:flex;flex-wrap:wrap;gap:20px;align-items:center}
@@ -183,7 +184,8 @@ details{background:var(--panel)}
   .brand{min-width:0;flex:1 1 auto;gap:10px}
   .brand small{display:none}
   .brand b{font-size:19px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:var(--ink)}
-  .logo{width:42px;height:42px;flex:0 0 auto}
+  .logo{height:40px;width:40px;flex:0 0 auto}
+  .logo img{width:40px;object-fit:cover;object-position:8% 50%}
   .hnav{flex:0 0 auto}.hnav nav{display:none}
   .hnav .pill{min-height:46px;padding:0 18px;border-radius:12px;font-size:19px;gap:8px}
   .hnav .pill .ptxt{display:none}.hnav .pill .pshort{display:inline}
