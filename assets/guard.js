@@ -11,7 +11,8 @@
 
   function store(k, v) { try { if (v !== undefined) sessionStorage.setItem(k, v); return sessionStorage.getItem(k); } catch (e) { return v || null; } }
   var q = new URLSearchParams(location.search);
-  var gclid = store('g_gclid', q.get('gclid') || undefined);
+  /* gclid; iOS gizlilik tıklamalarında gbraid/wbraid gelir */
+  var gclid = store('g_gclid', q.get('gclid') || q.get('gbraid') || q.get('wbraid') || undefined);
 
   var vid = null;
   try { vid = localStorage.getItem('g_vid'); if (!vid) { vid = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now()); localStorage.setItem('g_vid', vid); } } catch (e) {}
