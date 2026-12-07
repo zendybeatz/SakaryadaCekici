@@ -1,0 +1,19 @@
+name = "click-guard"
+main = "src/index.js"
+compatibility_date = "2024-11-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "click-guard"
+database_id = "BURAYA_D1_ID_YAZILACAK"
+
+[vars]
+ALLOWED_ORIGINS = "https://sakaryadacekicim.com,https://www.sakaryadacekicim.com"
+# Eşikler
+MAX_ADS_CLICKS_PER_IP_24H = "2"
+MIN_ENGAGED_SECONDS = "3"
+
+[triggers]
+crons = ["17 3 * * *"]   # her gün 03:17 UTC: 30 günden eski kayıtları siler
+
+# REPORT_KEY gizli anahtar olarak eklenir: npx wrangler secret put REPORT_KEY
