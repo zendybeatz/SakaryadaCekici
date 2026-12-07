@@ -5,7 +5,7 @@ compatibility_date = "2024-11-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "click-guard"
-database_id = "BURAYA_D1_ID_YAZILACAK"
+database_id = "bf368678-0a7b-4364-9ceb-c711077df3f8"
 
 [vars]
 ALLOWED_ORIGINS = "https://sakaryadacekicim.com,https://www.sakaryadacekicim.com"
