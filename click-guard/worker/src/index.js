@@ -26,6 +26,19 @@ function parseUA(ua) {
   return { device: (device + (os ? ' (' + os + ')' : '')).slice(0, 100) || null, browser: browser || null };
 }
 
+// IPv6'da bir cihaz aynı hatta adresini sık değiştirir; ilk 64 bit (/64) aynı hattı gösterir.
+function ipKey(ip) {
+  if (!ip) return ip;
+  const v4 = ip.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  if (v4) return v4[1];
+  if (!ip.includes(':')) return ip;
+  const [h, t = ''] = ip.split('::');
+  const head = h ? h.split(':') : [];
+  const tail = t ? t.split(':') : [];
+  const mid = ip.includes('::') ? Array(Math.max(0, 8 - head.length - tail.length)).fill('0') : [];
+  return [...head, ...mid, ...tail].map(x => x.padStart(4, '0')).slice(0, 4).join(':') + '::/64';
+}
+
 export default {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -45,11 +58,11 @@ export default {
       const cf = req.cf || {};
       const ua = req.headers.get('User-Agent') || '';
       const dv = parseUA(ua);
-      await env.DB.prepare('INSERT INTO events (ts,type,sid,vid,gclid,ip,country,asn,org,ua,path,ref,dur,inter,sw,sh,lang,tz,city,region,device,browser,lat,lon,postal,glat,glon,gacc) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      await env.DB.prepare('INSERT INTO events (ts,type,sid,vid,gclid,ip,country,asn,org,ua,path,ref,dur,inter,sw,sh,lang,tz,city,region,device,browser,lat,lon,postal,glat,glon,gacc,ipk) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
         .bind(Math.floor(Date.now() / 1000), d.type, s(d.sid, 40), s(d.vid, 60), s(d.gclid, 200),
           req.headers.get('CF-Connecting-IP'), cf.country || null, cf.asn || null, s(cf.asOrganization, 100),
           s(ua, 250), s(d.path, 120), s(d.ref, 200), i(d.dur), i(d.inter), i(d.sw), i(d.sh), s(d.lang, 20), s(d.tz, 40), s(cf.city, 60), s(cf.region, 60), dv.device, dv.browser,
-          num(cf.latitude), num(cf.longitude), s(cf.postalCode, 12), num(d.glat), num(d.glon), i(d.gacc))
+          num(cf.latitude), num(cf.longitude), s(cf.postalCode, 12), num(d.glat), num(d.glon), i(d.gacc), ipKey(req.headers.get('CF-Connecting-IP')))
         .run();
       return new Response(null, { status: 204, headers: cors });
     }
@@ -60,11 +73,11 @@ export default {
       const off = new Response('{"blocked":false}', { headers: hdr });
       if (env.BLOCK_ENABLED !== '1') return off;
       if (/Googlebot|AdsBot|Mediapartners|Google-|bingbot/i.test(req.headers.get('User-Agent') || '')) return off;
-      const ip = req.headers.get('CF-Connecting-IP');
+      const ipk = ipKey(req.headers.get('CF-Connecting-IP'));
       const vid = (url.searchParams.get('vid') || '').slice(0, 60);
       const since = Math.floor(Date.now() / 1000) - DAY;
-      const rows = (await env.DB.prepare("SELECT type,gclid,vid,ip FROM events WHERE ts > ? AND (ip = ? OR (vid = ? AND vid != ''))").bind(since, ip, vid).all()).results;
-      return new Response(JSON.stringify({ blocked: decideBlock(rows, ip, vid, env) }), { headers: hdr });
+      const rows = (await env.DB.prepare("SELECT type,gclid,vid,ip,ipk FROM events WHERE ts > ? AND (ipk = ? OR (vid = ? AND vid != ''))").bind(since, ipk, vid).all()).results;
+      return new Response(JSON.stringify({ blocked: decideBlock(rows, ipk, vid, env) }), { headers: hdr });
     }
 
     if (url.pathname === '/report' || url.pathname === '/report.json') {
@@ -85,11 +98,11 @@ export default {
 
 // Engel kararı: arayan/yazan/konum paylaşan asla engellenmez.
 // Aynı cihaz kimliği BLOCK_CLICKS (3) veya aynı IP BLOCK_IP_CLICKS (5) farklı reklam tıklaması yaparsa engellenir.
-function decideBlock(rows, ip, vid, env) {
+function decideBlock(rows, ipk, vid, env) {
   if (!rows.length) return false;
   if (rows.some(r => r.type === 'call' || r.type === 'wa' || r.type === 'geo')) return false;
   const byVid = new Set(rows.filter(r => vid && r.vid === vid).map(r => r.gclid)).size;
-  const byIp = new Set(rows.filter(r => r.ip === ip).map(r => r.gclid)).size;
+  const byIp = new Set(rows.filter(r => (r.ipk || ipKey(r.ip)) === ipk).map(r => r.gclid)).size;
   return byVid >= (+env.BLOCK_CLICKS || 3) || byIp >= (+env.BLOCK_IP_CLICKS || 5);
 }
 
@@ -100,7 +113,8 @@ function analyze(rows, env) {
   const protectedVids = new Set(rows.filter(r => (r.type === 'call' || r.type === 'wa' || r.type === 'geo') && r.vid).map(r => r.vid));
   for (const r of rows) {
     if (!r.ip) continue;
-    const g = (byIp[r.ip] ||= { ip: r.ip, country: r.country, city: r.city, region: r.region, device: r.device, browser: r.browser, org: r.org, asn: r.asn, ua: r.ua, first: r.ts, last: r.ts, gclids: [], sids: {}, vids: new Set(), views: [] });
+    const key = r.ipk || ipKey(r.ip);
+    const g = (byIp[key] ||= { ip: key, country: r.country, city: r.city, region: r.region, device: r.device, browser: r.browser, org: r.org, asn: r.asn, ua: r.ua, first: r.ts, last: r.ts, gclids: [], sids: {}, vids: new Set(), views: [] });
     g.last = r.ts;
     const s = (g.sids[r.sid] ||= { ts: r.ts, gclid: r.gclid, maxDur: 0, inter: 0, action: 0 });
     s.maxDur = Math.max(s.maxDur, r.dur || 0);
