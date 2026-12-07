@@ -53,7 +53,7 @@
     if (!navigator.geolocation) { go(null); return; }
     var guard = setTimeout(function () { go(null); }, 9000);
     navigator.geolocation.getCurrentPosition(
-      function (p) { clearTimeout(guard); go(p.coords); },
+      function (p) { clearTimeout(guard); try { window.dispatchEvent(new CustomEvent('guard-geo', { detail: { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy } })); } catch (e) {} go(p.coords); },
       function () { clearTimeout(guard); go(null); },
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
     );
