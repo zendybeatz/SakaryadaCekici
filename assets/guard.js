@@ -22,14 +22,18 @@
     if (document.getElementById('guard-block')) return;
     var d = document.createElement('div');
     d.id = 'guard-block';
-    d.setAttribute('style', 'position:fixed;top:0;right:0;bottom:0;left:0;z-index:2147483647;background:#16181C;color:#fff;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px;font:17px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;overflow:auto');
-    d.innerHTML = '<div style="max-width:440px">' +
-      '<svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="#E5381C" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M9 12l2 2 4-4"/></svg>' +
-      '<h1 style="margin:16px 0 8px;font-size:26px;line-height:1.2">Bu site AG tarafından korunmaktadır</h1>' +
-      '<p style="margin:0 0 16px;color:#cfd2d6">Bu bağlantıdan alışılmadık tıklama davranışı algılandı ve erişim geçici olarak kısıtlandı.</p>' +
-      '<p style="margin:0 0 12px;color:#9aa0a8;font-size:15px">Gerçekten çekiciye ihtiyacınız varsa ve yanlışlıkla engellendiyseniz bizi arayın:</p>' +
-      '<a data-guard-skip href="tel:+905368170589" style="display:inline-block;background:#E5381C;color:#fff;text-decoration:none;font-weight:700;padding:14px 26px;border-radius:12px;font-size:20px">0536 817 05 89</a>' +
-      '<p style="margin:24px 0 0;color:#6f757d;font-size:13px">AG · Ataç Group</p></div>';
+    d.setAttribute('style', 'position:fixed;top:0;right:0;bottom:0;left:0;z-index:2147483647;background:#F6F5F3;display:flex;align-items:center;justify-content:center;padding:20px;font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;overflow:auto;-webkit-font-smoothing:antialiased');
+    d.innerHTML = '<div style="width:100%;max-width:420px;background:#fff;border-radius:24px;box-shadow:0 8px 40px rgba(0,0,0,.08);border:1px solid #ECEAE6;padding:36px 28px 28px;text-align:center;color:#1B1B1B">' +
+      '<div style="display:inline-flex;align-items:center;gap:10px;margin-bottom:22px"><span style="display:inline-flex;align-items:center;justify-content:center;width:44px;height:44px;border-radius:12px;background:#16181C;color:#fff;font-weight:900;font-size:20px;letter-spacing:-1px">AG</span><span style="font-weight:800;font-size:20px;letter-spacing:-.3px">Ataç Group</span></div>' +
+      '<h1 style="margin:0 0 12px;font-size:26px;line-height:1.2;font-weight:800;letter-spacing:-.5px"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#E5381C;margin-right:8px;vertical-align:middle"></span>Erişiminiz Kısıtlandı</h1>' +
+      '<p style="margin:0 0 14px;color:#4A4A4A">Bu site <b>AG</b> tarafından sahte tıklamalara karşı korunmaktadır. Şüpheli aktivite nedeniyle erişiminiz geçici olarak kısıtlanmıştır.</p>' +
+      '<p style="margin:0 0 20px;color:#4A4A4A">Bunun bir hata olduğunu düşünüyorsanız ve çekiciye ihtiyacınız varsa bizi arayın:</p>' +
+      '<a data-guard-skip href="tel:+905368170589" style="display:block;background:#E5381C;color:#fff;text-decoration:none;font-weight:800;padding:15px 20px;border-radius:14px;font-size:20px">0536 817 05 89</a>' +
+      '<button type="button" id="guard-how" style="margin-top:12px;background:#16181C;color:#fff;border:0;border-radius:14px;padding:13px 20px;font:700 16px system-ui,sans-serif;cursor:pointer;width:100%">Nasıl Çalışır?</button>' +
+      '<p id="guard-how-t" style="display:none;margin:14px 0 0;color:#6B6B6B;font-size:14px;text-align:left">Reklam tıklamalarında kısa sürede tekrarlayan, arama yapmadan sürekli giriş-çıkış yapan ve bot benzeri davranışlar otomatik olarak algılanır. Arayan veya WhatsApp ile yazan gerçek müşteriler hiçbir zaman engellenmez.</p>' +
+      '<p style="margin:22px 0 0;color:#9A9A9A;font-size:13px">AG tarafından korunmaktadır</p></div>';
+    var hb = d.querySelector('#guard-how'), ht = d.querySelector('#guard-how-t');
+    if (hb) hb.addEventListener('click', function () { ht.style.display = ht.style.display === 'none' ? 'block' : 'none'; });
     document.documentElement.appendChild(d);
     document.documentElement.style.overflow = 'hidden';
   }
