@@ -40,7 +40,7 @@ function ipKey(ip) {
 }
 
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const url = new URL(req.url);
     const origin = req.headers.get('Origin') || '';
     const allowed = (env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim());
@@ -77,7 +77,14 @@ export default {
       const vid = (url.searchParams.get('vid') || '').slice(0, 60);
       const since = Math.floor(Date.now() / 1000) - DAY;
       const rows = (await env.DB.prepare("SELECT type,gclid,vid,ip,ipk FROM events WHERE ts > ? AND (ipk = ? OR (vid = ? AND vid != ''))").bind(since, ipk, vid).all()).results;
-      return new Response(JSON.stringify({ blocked: decideBlock(rows, ipk, vid, env) }), { headers: hdr });
+      const blocked = decideBlock(rows, ipk, vid, env);
+      // Reklamdan para kesilmesin: yalnızca IP kuralıyla yakalanan, sade IPv4 adresleri Ads dışlama kuyruğuna alınır
+      const rawIp = req.headers.get('CF-Connecting-IP') || '';
+      if (blocked && env.ADS_AUTO_EXCLUDE && env.ADS_AUTO_EXCLUDE !== '0' && ipRuleHit(rows, ipk, env) && isPublicV4(rawIp)
+          && !(env.ADS_SKIP_ASN || '16135,15924,20978').split(',').map(x => x.trim()).includes(String((req.cf || {}).asn))) {
+        ctx.waitUntil(queueExclusion(env, rawIp).then(() => env.ADS_AUTO_EXCLUDE === '1' ? syncPending(env) : null).catch(() => {}));
+      }
+      return new Response(JSON.stringify({ blocked }), { headers: hdr });
     }
 
     if (url.pathname === '/report' || url.pathname === '/report.json') {
@@ -88,11 +95,23 @@ export default {
       if (url.pathname === '/report.json') return Response.json(out);
       return new Response(html(out, days), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
     }
+    if (url.pathname === '/ads') {
+      if (!env.REPORT_KEY || url.searchParams.get('key') !== env.REPORT_KEY) return new Response('unauthorized', { status: 401 });
+      const act = url.searchParams.get('action') || 'status';
+      try {
+        if (act === 'test') return Response.json(await adsTest(env));
+        if (act === 'sync') return Response.json(await syncPending(env));
+        if (act === 'undo') return Response.json(await undoAll(env));
+        const rows = (await env.DB.prepare('SELECT ip,ts,state,note FROM ads_excl ORDER BY ts DESC LIMIT 200').all()).results;
+        return Response.json({ mode: env.ADS_AUTO_EXCLUDE || '0', rows });
+      } catch (e) { return Response.json({ error: String(e && e.message || e) }, { status: 500 }); }
+    }
     return new Response('click-guard', { status: 200 });
   },
 
   async scheduled(_e, env) {
     await env.DB.prepare('DELETE FROM events WHERE ts < ?').bind(Math.floor(Date.now() / 1000) - 30 * DAY).run();
+    if (env.ADS_AUTO_EXCLUDE === '1') { try { await syncPending(env); } catch (e) {} }
   },
 };
 
@@ -104,6 +123,11 @@ function decideBlock(rows, ipk, vid, env) {
   const byVid = new Set(rows.filter(r => vid && r.vid === vid).map(r => r.gclid)).size;
   const byIp = new Set(rows.filter(r => (r.ipk || ipKey(r.ip)) === ipk).map(r => r.gclid)).size;
   return byVid >= (+env.BLOCK_CLICKS || 3) || byIp >= (+env.BLOCK_IP_CLICKS || 5);
+}
+
+function ipRuleHit(rows, ipk, env) {
+  if (rows.some(r => r.type === 'call' || r.type === 'wa' || r.type === 'geo')) return false;
+  return new Set(rows.filter(r => (r.ipk || ipKey(r.ip)) === ipk).map(r => r.gclid)).size >= (+env.BLOCK_IP_CLICKS || 5);
 }
 
 function analyze(rows, env) {
@@ -170,4 +194,113 @@ function html(o, days) {
 <table><tr><th>IP<th>Puan<th>Neden<th>24s tıklama<th>Ziyaret<th>Aradı/yazdı<th>Konum (yaklaşık)<th>Operatör<th>Cihaz<th>Son görülme</tr>${rows || '<tr><td colspan=10>Şüpheli IP yok.</td></tr>'}</table>
 <h2>Son ziyaretler (tüm reklam ziyaretçileri)</h2>
 <table><tr><th>IP<th>Durum<th>Yaklaşık konum (IP)<th>Doğrulanmış konum (GPS)<th>Operatör<th>Cihaz<th>Tıklama<th>Son görülme</tr>${recentRows || '<tr><td colspan=8>Henüz kayıt yok.</td></tr>'}</table>`;
+}
+
+// ===================== Google Ads IP dışlama =====================
+// ADS_AUTO_EXCLUDE: '0'/yok = kapalı, 'dry' = yalnızca listeye yaz (Ads'e dokunma), '1' = Ads kampanyalarına IP dışlaması ekle.
+// Gerekli gizli değişkenler: GOOGLE_SA_KEY (servis hesabı JSON), ADS_CUSTOMER_ID, ADS_LOGIN_CUSTOMER_ID. İsteğe bağlı: ADS_DEV_TOKEN, ADS_API_VERSION.
+const MAX_EXCL = 450; // kampanya başına Ads sınırı 500
+
+function isPublicV4(ip) {
+  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(ip || '');
+  if (!m) return false;
+  const [a, b] = [+m[1], +m[2]];
+  if ([a, b, +m[3], +m[4]].some(x => x > 255)) return false;
+  return !(a === 10 || a === 127 || a === 0 || a >= 224 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127));
+}
+
+async function queueExclusion(env, ip) {
+  await env.DB.prepare("INSERT OR IGNORE INTO ads_excl (ip, ts, state) VALUES (?, ?, 'pending')").bind(ip, Math.floor(Date.now() / 1000)).run();
+}
+
+const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+let tokenCache = { t: null, exp: 0 };
+async function adsToken(env) {
+  const now = Math.floor(Date.now() / 1000);
+  if (tokenCache.t && tokenCache.exp - 60 > now) return tokenCache.t;
+  const key = JSON.parse(env.GOOGLE_SA_KEY);
+  const enc = o => b64u(new TextEncoder().encode(JSON.stringify(o)));
+  const head = enc({ alg: 'RS256', typ: 'JWT' });
+  const claim = enc({ iss: key.client_email, scope: 'https://www.googleapis.com/auth/adwords', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 });
+  const pem = key.private_key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  const der = Uint8Array.from(atob(pem), c => c.charCodeAt(0));
+  const k = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', k, new TextEncoder().encode(head + '.' + claim));
+  const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: 'grant_type=' + encodeURIComponent('urn:ietf:params:oauth:grant-type:jwt-bearer') + '&assertion=' + head + '.' + claim + '.' + b64u(sig) });
+  const j = await r.json();
+  if (!j.access_token) throw new Error('token: ' + JSON.stringify(j).slice(0, 200));
+  tokenCache = { t: j.access_token, exp: now + (j.expires_in || 3600) };
+  return j.access_token;
+}
+
+async function adsCall(env, path, body) {
+  const cid = String(env.ADS_CUSTOMER_ID || '').replace(/\D/g, '');
+  const h = { 'authorization': 'Bearer ' + await adsToken(env), 'content-type': 'application/json' };
+  if (env.ADS_LOGIN_CUSTOMER_ID) h['login-customer-id'] = String(env.ADS_LOGIN_CUSTOMER_ID).replace(/\D/g, '');
+  if (env.ADS_DEV_TOKEN) h['developer-token'] = env.ADS_DEV_TOKEN;
+  const r = await fetch(`https://googleads.googleapis.com/${env.ADS_API_VERSION || 'v24'}/customers/${cid}/${path}`, { method: 'POST', headers: h, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(`ads ${r.status}: ` + JSON.stringify(j).slice(0, 400));
+  return j;
+}
+
+// PMax kampanyaları IP dışlamayı desteklemez; açık diğer kampanyalara eklenir.
+async function adsCampaigns(env) {
+  const j = await adsCall(env, 'googleAds:search', { query: "SELECT campaign.id, campaign.name, campaign.advertising_channel_type FROM campaign WHERE campaign.status = 'ENABLED'" });
+  return (j.results || []).map(r => r.campaign).filter(c => c.advertisingChannelType !== 'PERFORMANCE_MAX');
+}
+
+function ipOps(env, camps, ip, neg) {
+  const cid = String(env.ADS_CUSTOMER_ID).replace(/\D/g, '');
+  return camps.map(c => ({ create: Object.assign({ campaign: `customers/${cid}/campaigns/${c.id}`, ipBlock: { ipAddress: ip } }, neg ? { negative: true } : {}) }));
+}
+
+async function mutateIp(env, camps, ip, validateOnly) {
+  for (const neg of [true, false]) {
+    try { return await adsCall(env, 'campaignCriteria:mutate', { operations: ipOps(env, camps, ip, neg), partialFailure: true, validateOnly: !!validateOnly }); }
+    catch (e) { if (!neg || !/negative|NEGATIVE/i.test(String(e.message))) throw e; }
+  }
+}
+
+async function adsTest(env) {
+  const camps = await adsCampaigns(env);
+  // 192.0.2.1 belge amaçlı adrestir; validateOnly=true ile hiçbir şey kaydedilmez
+  let validate = 'kampanya yok';
+  if (camps.length) { const r = await mutateIp(env, camps, '192.0.2.1', true); validate = r && r.partialFailureError ? r.partialFailureError.message : 'ok'; }
+  return { campaigns: camps.map(c => ({ id: c.id, name: c.name, type: c.advertisingChannelType })), validate };
+}
+
+async function syncPending(env) {
+  const rows = (await env.DB.prepare("SELECT ip FROM ads_excl WHERE state = 'pending' ORDER BY ts LIMIT 20").all()).results;
+  if (!rows.length) return { done: 0 };
+  const total = (await env.DB.prepare("SELECT COUNT(*) n FROM ads_excl WHERE state = 'done'").first()).n;
+  if (total >= MAX_EXCL) { await env.DB.prepare("UPDATE ads_excl SET state='full', note='500 sınırına yaklaşıldı' WHERE state='pending'").run(); return { full: true }; }
+  const camps = await adsCampaigns(env);
+  if (!camps.length) return { done: 0, note: 'dışlama yapılabilecek açık kampanya yok' };
+  let done = 0;
+  for (const { ip } of rows.slice(0, MAX_EXCL - total)) {
+    try {
+      const r = await mutateIp(env, camps, ip, false);
+      const res = ((r && r.results) || []).map(x => x.resourceName).filter(Boolean);
+      const err = r && r.partialFailureError ? r.partialFailureError.message : '';
+      await env.DB.prepare('UPDATE ads_excl SET state = ?, res = ?, note = ? WHERE ip = ?').bind(res.length ? 'done' : 'error', JSON.stringify(res), err.slice(0, 200), ip).run();
+      if (res.length) done++;
+    } catch (e) { await env.DB.prepare("UPDATE ads_excl SET state='error', note=? WHERE ip=?").bind(String(e.message).slice(0, 200), ip).run(); }
+  }
+  return { done };
+}
+
+// Geri alma: eklenen tüm IP dışlamalarını Ads'ten kaldırır.
+async function undoAll(env) {
+  const rows = (await env.DB.prepare("SELECT ip, res FROM ads_excl WHERE state = 'done'").all()).results;
+  let removed = 0;
+  for (let i = 0; i < rows.length; i += 20) {
+    const names = rows.slice(i, i + 20).flatMap(r => JSON.parse(r.res || '[]'));
+    if (!names.length) continue;
+    await adsCall(env, 'campaignCriteria:mutate', { operations: names.map(n => ({ remove: n })), partialFailure: true });
+    await env.DB.prepare("UPDATE ads_excl SET state='removed' WHERE ip IN (" + rows.slice(i, i + 20).map(() => '?').join(',') + ')').bind(...rows.slice(i, i + 20).map(r => r.ip)).run();
+    removed += names.length;
+  }
+  return { removed };
 }

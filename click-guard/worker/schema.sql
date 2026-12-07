@@ -14,3 +14,8 @@ CREATE INDEX IF NOT EXISTS idx_events_ip ON events(ip);
 
 -- Mevcut tabloya ekleme (bir kez): ALTER TABLE events ADD COLUMN city TEXT; ... region, device, browser
 CREATE INDEX IF NOT EXISTS idx_events_ipk ON events(ipk);
+
+-- Google Ads IP dışlama kuyruğu
+CREATE TABLE IF NOT EXISTS ads_excl (
+  ip TEXT PRIMARY KEY, ts INTEGER, state TEXT, res TEXT, note TEXT
+);
