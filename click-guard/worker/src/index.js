@@ -39,17 +39,49 @@ function ipKey(ip) {
   return [...head, ...mid, ...tail].map(x => x.padStart(4, '0')).slice(0, 4).join(':') + '::/64';
 }
 
+// ===================== Çoklu site =====================
+// Her siteyi Origin başlığından tanırız. Siteler D1'deki `sites` tablosunda tutulur (/sites adresiyle eklenir).
+// Her site kendi Ads hesabına (ads) ve kendi telefonuna (phone) sahip olabilir; kayıtlar ve engeller siteye göre ayrıdır.
+const hostOf = o => { try { return new URL(/^https?:/i.test(o) ? o : 'https://' + o).hostname.replace(/^www\./, '').toLowerCase(); } catch { return ''; } };
+let siteCache = { t: 0, m: null };
+async function getSites(env, fresh) {
+  const now = Date.now();
+  if (!fresh && siteCache.m && now - siteCache.t < 60000) return siteCache.m;
+  const m = {};
+  try { for (const r of (await env.DB.prepare('SELECT origin,name,ads,phone FROM sites').all()).results) m[r.origin] = r; } catch (e) {}
+  siteCache = { t: now, m };
+  return m;
+}
+async function siteFor(env, origin) {
+  const host = hostOf(origin || '');
+  if (!host) return null;
+  const s = (await getSites(env))[host];
+  if (s) return s;
+  // eski ayar: ALLOWED_ORIGINS'te olan site, tabloya eklenmemiş olsa da çalışır
+  const legacy = (env.ALLOWED_ORIGINS || '').split(',').map(x => hostOf(x.trim())).filter(Boolean);
+  return legacy.includes(host) ? { origin: host, name: host, ads: env.ADS_CUSTOMER_ID || null, phone: null } : null;
+}
+const digits = v => String(v || '').replace(/\D/g, '');
+function normPhone(v) {
+  let d = digits(v);
+  if (!d) return null;
+  if (d.startsWith('00')) d = d.slice(2);
+  if (d.startsWith('0')) d = '90' + d.slice(1);
+  if (d.length === 10) d = '90' + d;
+  return '+' + d;
+}
+
 export default {
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
     const origin = req.headers.get('Origin') || '';
-    const allowed = (env.ALLOWED_ORIGINS || '').split(',').map(s => s.trim());
-    const cors = allowed.includes(origin) ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin' } : {};
+    const site = await siteFor(env, origin);
+    const cors = site ? { 'Access-Control-Allow-Origin': origin, 'Vary': 'Origin' } : {};
 
     if (req.method === 'OPTIONS') return new Response(null, { status: 204, headers: { ...cors, 'Access-Control-Allow-Methods': 'POST', 'Access-Control-Allow-Headers': 'content-type' } });
 
     if (url.pathname === '/e' && req.method === 'POST') {
-      if (!allowed.includes(origin)) return new Response('forbidden', { status: 403 });
+      if (!site) return new Response('forbidden', { status: 403 });
       let d; try { d = JSON.parse(await req.text()); } catch { return new Response('bad', { status: 400, headers: cors }); }
       if (!d || !d.gclid || !['view', 'interact', 'call', 'wa', 'leave', 'geo'].includes(d.type)) return new Response('bad', { status: 400, headers: cors });
       const s = (v, n) => (v == null ? null : String(v).slice(0, n));
@@ -58,52 +90,81 @@ export default {
       const cf = req.cf || {};
       const ua = req.headers.get('User-Agent') || '';
       const dv = parseUA(ua);
-      await env.DB.prepare('INSERT INTO events (ts,type,sid,vid,gclid,ip,country,asn,org,ua,path,ref,dur,inter,sw,sh,lang,tz,city,region,device,browser,lat,lon,postal,glat,glon,gacc,ipk) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
+      await env.DB.prepare('INSERT INTO events (ts,type,sid,vid,gclid,ip,country,asn,org,ua,path,ref,dur,inter,sw,sh,lang,tz,city,region,device,browser,lat,lon,postal,glat,glon,gacc,ipk,site) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)')
         .bind(Math.floor(Date.now() / 1000), d.type, s(d.sid, 40), s(d.vid, 60), s(d.gclid, 200),
           req.headers.get('CF-Connecting-IP'), cf.country || null, cf.asn || null, s(cf.asOrganization, 100),
           s(ua, 250), s(d.path, 120), s(d.ref, 200), i(d.dur), i(d.inter), i(d.sw), i(d.sh), s(d.lang, 20), s(d.tz, 40), s(cf.city, 60), s(cf.region, 60), dv.device, dv.browser,
-          num(cf.latitude), num(cf.longitude), s(cf.postalCode, 12), num(d.glat), num(d.glon), i(d.gacc), ipKey(req.headers.get('CF-Connecting-IP')))
+          num(cf.latitude), num(cf.longitude), s(cf.postalCode, 12), num(d.glat), num(d.glon), i(d.gacc), ipKey(req.headers.get('CF-Connecting-IP')), site.name)
         .run();
       return new Response(null, { status: 204, headers: cors });
     }
 
     if (url.pathname === '/b' && req.method === 'GET') {
-      if (!allowed.includes(origin)) return new Response('forbidden', { status: 403 });
+      if (!site) return new Response('forbidden', { status: 403 });
       const hdr = { ...cors, 'content-type': 'application/json', 'cache-control': 'no-store' };
       const off = new Response('{"blocked":false}', { headers: hdr });
+      const ph = site.phone || null;
       if (env.BLOCK_ENABLED !== '1') return off;
       if (/Googlebot|AdsBot|Mediapartners|Google-|bingbot/i.test(req.headers.get('User-Agent') || '')) return off;
       const ipk = ipKey(req.headers.get('CF-Connecting-IP'));
       const vid = (url.searchParams.get('vid') || '').slice(0, 60);
       const since = Math.floor(Date.now() / 1000) - DAY;
-      const rows = (await env.DB.prepare("SELECT type,gclid,vid,ip,ipk FROM events WHERE ts > ? AND (ipk = ? OR (vid = ? AND vid != ''))").bind(since, ipk, vid).all()).results;
+      const rows = (await env.DB.prepare("SELECT type,gclid,vid,ip,ipk FROM events WHERE ts > ? AND site = ? AND (ipk = ? OR (vid = ? AND vid != ''))").bind(since, site.name, ipk, vid).all()).results;
       const blocked = decideBlock(rows, ipk, vid, env);
       // Reklamdan para kesilmesin: yalnızca IP kuralıyla yakalanan, sade IPv4 adresleri Ads dışlama kuyruğuna alınır
       const rawIp = req.headers.get('CF-Connecting-IP') || '';
-      if (blocked && env.ADS_AUTO_EXCLUDE && env.ADS_AUTO_EXCLUDE !== '0' && ipRuleHit(rows, ipk, env) && isPublicV4(rawIp)
+      if (blocked && site.ads && env.ADS_AUTO_EXCLUDE && env.ADS_AUTO_EXCLUDE !== '0' && ipRuleHit(rows, ipk, env) && isPublicV4(rawIp)
           && !(env.ADS_SKIP_ASN || '16135,15924,20978').split(',').map(x => x.trim()).includes(String((req.cf || {}).asn))) {
-        ctx.waitUntil(queueExclusion(env, rawIp).then(() => env.ADS_AUTO_EXCLUDE === '1' ? syncPending(env) : null).catch(() => {}));
+        ctx.waitUntil(queueExclusion(env, digits(site.ads), rawIp).then(() => env.ADS_AUTO_EXCLUDE === '1' ? syncPending(env, digits(site.ads)) : null).catch(() => {}));
       }
-      return new Response(JSON.stringify({ blocked }), { headers: hdr });
+      return new Response(JSON.stringify({ blocked, phone: blocked ? ph : null }), { headers: hdr });
     }
 
     if (url.pathname === '/report' || url.pathname === '/report.json') {
       if (!env.REPORT_KEY || url.searchParams.get('key') !== env.REPORT_KEY) return new Response('unauthorized', { status: 401 });
       const days = Math.min(30, Math.max(1, +url.searchParams.get('days') || 7));
-      const rows = (await env.DB.prepare('SELECT * FROM events WHERE ts > ? ORDER BY ts').bind(Math.floor(Date.now() / 1000) - days * DAY).all()).results;
+      const only = (url.searchParams.get('site') || '').toLowerCase();
+      const since = Math.floor(Date.now() / 1000) - days * DAY;
+      const rows = (only ? await env.DB.prepare('SELECT * FROM events WHERE ts > ? AND site = ? ORDER BY ts').bind(since, only).all()
+                         : await env.DB.prepare('SELECT * FROM events WHERE ts > ? ORDER BY ts').bind(since).all()).results;
       const out = analyze(rows, env);
       if (url.pathname === '/report.json') return Response.json(out);
-      return new Response(html(out, days), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+      const names = Object.values(await getSites(env, true)).map(x => x.name);
+      return new Response(html(out, days, only, names, url.searchParams.get('key')), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+    }
+    if (url.pathname === '/sites') {
+      if (!env.REPORT_KEY || url.searchParams.get('key') !== env.REPORT_KEY) return new Response('unauthorized', { status: 401 });
+      const act = url.searchParams.get('action') || 'list';
+      try {
+        if (act === 'add') {
+          const host = hostOf(url.searchParams.get('origin') || '');
+          const name = (url.searchParams.get('name') || host.split('.')[0]).toLowerCase().replace(/[^a-z0-9-]/g, '').slice(0, 40);
+          if (!host || !name) return Response.json({ error: 'origin ve name gerekli' }, { status: 400 });
+          const ads = digits(url.searchParams.get('ads')) || null, phone = normPhone(url.searchParams.get('phone'));
+          await env.DB.prepare('INSERT OR REPLACE INTO sites (origin,name,ads,phone,ts) VALUES (?,?,?,?,?)').bind(host, name, ads, phone, Math.floor(Date.now() / 1000)).run();
+        } else if (act === 'remove') {
+          await env.DB.prepare('DELETE FROM sites WHERE origin = ?').bind(hostOf(url.searchParams.get('origin') || '')).run();
+        }
+        return Response.json({ sites: Object.values(await getSites(env, true)) });
+      } catch (e) { return Response.json({ error: String(e && e.message || e) }, { status: 500 }); }
     }
     if (url.pathname === '/ads') {
       if (!env.REPORT_KEY || url.searchParams.get('key') !== env.REPORT_KEY) return new Response('unauthorized', { status: 401 });
       const act = url.searchParams.get('action') || 'status';
       try {
-        if (act === 'test') return Response.json(await adsTest(env));
-        if (act === 'sync') return Response.json(await syncPending(env));
-        if (act === 'undo') return Response.json(await undoAll(env));
-        const rows = (await env.DB.prepare('SELECT ip,ts,state,note FROM ads_excl ORDER BY ts DESC LIMIT 200').all()).results;
-        return Response.json({ mode: env.ADS_AUTO_EXCLUDE || '0', rows });
+        const all = Object.values(await getSites(env, true));
+        const nm = (url.searchParams.get('site') || '').toLowerCase();
+        const st = nm ? all.find(x => x.name === nm) : null;
+        if (nm && !st) return Response.json({ error: 'site bulunamadı: ' + nm, sites: all.map(x => x.name) }, { status: 404 });
+        const cid = st ? digits(st.ads) : '';
+        if ((act === 'test' || act === 'undo') && !cid) return Response.json({ error: 'site=ADI gerekli ve sitenin Ads hesabı tanımlı olmalı', sites: all.map(x => ({ name: x.name, ads: x.ads })) }, { status: 400 });
+        if (act === 'test') return Response.json(await adsTest(env, cid));
+        if (act === 'sync') return Response.json(await syncPending(env, cid || null));
+        if (act === 'undo') return Response.json(await undoAll(env, cid));
+        const name = c => (all.find(x => digits(x.ads) === c) || {}).name || null;
+        const rows = (cid ? await env.DB.prepare('SELECT cid,ip,ts,state,note FROM ads_ex WHERE cid = ? ORDER BY ts DESC LIMIT 200').bind(cid).all()
+                          : await env.DB.prepare('SELECT cid,ip,ts,state,note FROM ads_ex ORDER BY ts DESC LIMIT 200').all()).results;
+        return Response.json({ mode: env.ADS_AUTO_EXCLUDE || '0', sites: all.map(x => ({ name: x.name, host: x.origin, ads: x.ads, phone: x.phone })), rows: rows.map(r => ({ site: name(r.cid), ...r })) });
       } catch (e) { return Response.json({ error: String(e && e.message || e) }, { status: 500 }); }
     }
     return new Response('click-guard', { status: 200 });
@@ -111,7 +172,7 @@ export default {
 
   async scheduled(_e, env) {
     await env.DB.prepare('DELETE FROM events WHERE ts < ?').bind(Math.floor(Date.now() / 1000) - 30 * DAY).run();
-    if (env.ADS_AUTO_EXCLUDE === '1') { try { await syncPending(env); } catch (e) {} }
+    if (env.ADS_AUTO_EXCLUDE === '1') { try { await syncPending(env, null); } catch (e) {} }
   },
 };
 
@@ -134,11 +195,11 @@ function analyze(rows, env) {
   const maxClicks = +env.MAX_ADS_CLICKS_PER_IP_24H || 2, minEng = +env.MIN_ENGAGED_SECONDS || 3;
   const byIp = {};
   // arayan/yazan her cihaz kimliği korumalıdır; başka ağdan gelse bile engellenmez
-  const protectedVids = new Set(rows.filter(r => (r.type === 'call' || r.type === 'wa' || r.type === 'geo') && r.vid).map(r => r.vid));
+  const protectedVids = new Set(rows.filter(r => (r.type === 'call' || r.type === 'wa' || r.type === 'geo') && r.vid).map(r => (r.site || '') + '|' + r.vid));
   for (const r of rows) {
     if (!r.ip) continue;
-    const key = r.ipk || ipKey(r.ip);
-    const g = (byIp[key] ||= { ip: key, country: r.country, city: r.city, region: r.region, device: r.device, browser: r.browser, org: r.org, asn: r.asn, ua: r.ua, first: r.ts, last: r.ts, gclids: [], sids: {}, vids: new Set(), views: [] });
+    const key = (r.site || '') + '|' + (r.ipk || ipKey(r.ip));
+    const g = (byIp[key] ||= { site: r.site || '', ip: r.ipk || ipKey(r.ip), country: r.country, city: r.city, region: r.region, device: r.device, browser: r.browser, org: r.org, asn: r.asn, ua: r.ua, first: r.ts, last: r.ts, gclids: [], sids: {}, vids: new Set(), views: [] });
     g.last = r.ts;
     const s = (g.sids[r.sid] ||= { ts: r.ts, gclid: r.gclid, maxDur: 0, inter: 0, action: 0 });
     s.maxDur = Math.max(s.maxDur, r.dur || 0);
@@ -169,9 +230,9 @@ function analyze(rows, env) {
     if (g.org && HOSTING.test(g.org)) { reasons.push(`veri merkezi/hosting ağı (${g.org})`); score += 3; }
     if (g.country && g.country !== 'TR') { reasons.push(`Türkiye dışı (${g.country})`); score += 1; }
     if (/bot|crawl|spider|headless/i.test(g.ua || '')) { reasons.push('bot benzeri tarayıcı'); score += 3; }
-    const isProtected = !noAction || [...g.vids].some(v => protectedVids.has(v));
+    const isProtected = !noAction || [...g.vids].some(v => protectedVids.has(g.site + '|' + v));
     if (isProtected) { score = 0; reasons.length = 0; reasons.push('arayan/yazan müşteri: korumalı'); }
-    list.push({ ip: g.ip, score, reasons, clicks24, sessions: sess.length, calledOrWrote: isProtected, gps: g.gps || null, lat: g.lat ?? null, lon: g.lon ?? null, postal: g.postal || null, noAction: sess.filter(x => !x.action).length, country: g.country, city: g.city, region: g.region, device: g.device, browser: g.browser, org: g.org, last: new Date(g.last * 1000).toISOString() });
+    list.push({ site: g.site, ip: g.ip, score, reasons, clicks24, sessions: sess.length, calledOrWrote: isProtected, gps: g.gps || null, lat: g.lat ?? null, lon: g.lon ?? null, postal: g.postal || null, noAction: sess.filter(x => !x.action).length, country: g.country, city: g.city, region: g.region, device: g.device, browser: g.browser, org: g.org, last: new Date(g.last * 1000).toISOString() });
   }
   list.sort((a, b) => b.score - a.score || b.sessions - a.sessions);
   const totalSessions = new Set(rows.map(r => r.sid)).size;
@@ -182,23 +243,24 @@ function analyze(rows, env) {
 
 const mapLink = (lat, lon, label) => (lat == null ? '' : `<a href="https://maps.google.com/?q=${lat},${lon}" target=_blank rel=noopener>${esc(label)}</a>`);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-function html(o, days) {
-  const rows = o.suspicious.map(x => `<tr><td><code>${esc(x.ip)}</code></td><td>${x.score}</td><td>${esc(x.reasons.join('; '))}</td><td>${x.clicks24}</td><td>${x.sessions}</td><td>${x.calledOrWrote ? 'evet' : 'hayır'}</td><td>${esc([x.city, x.region, x.country].filter(Boolean).join(', '))}</td><td>${esc(x.org)}</td><td>${esc([x.device, x.browser].filter(Boolean).join(' · '))}</td><td>${esc(x.last.replace('T', ' ').slice(0, 16))}</td></tr>`).join('');
-  const recentRows = (o.recent || []).map(x => `<tr><td><code>${esc(x.ip)}</code></td><td>${x.calledOrWrote ? 'müşteri (aradı/yazdı/konum verdi)' : 'aramadı'}</td><td>${esc([x.city, x.region].filter(Boolean).join(', '))} ${esc(x.postal || '')} ${mapLink(x.lat, x.lon, 'harita')}</td><td>${x.gps ? mapLink(x.gps.lat, x.gps.lon, 'tam konum ±' + (x.gps.acc ?? '?') + ' m') : '-'}</td><td>${esc(x.org)}</td><td>${esc([x.device, x.browser].filter(Boolean).join(' · '))}</td><td>${x.clicks24}</td><td>${esc(x.last.replace('T', ' ').slice(0, 16))}</td></tr>`).join('');
+function html(o, days, only, names, key) {
+  const rows = o.suspicious.map(x => `<tr><td>${esc(x.site)}</td><td><code>${esc(x.ip)}</code></td><td>${x.score}</td><td>${esc(x.reasons.join('; '))}</td><td>${x.clicks24}</td><td>${x.sessions}</td><td>${x.calledOrWrote ? 'evet' : 'hayır'}</td><td>${esc([x.city, x.region, x.country].filter(Boolean).join(', '))}</td><td>${esc(x.org)}</td><td>${esc([x.device, x.browser].filter(Boolean).join(' · '))}</td><td>${esc(x.last.replace('T', ' ').slice(0, 16))}</td></tr>`).join('');
+  const recentRows = (o.recent || []).map(x => `<tr><td>${esc(x.site)}</td><td><code>${esc(x.ip)}</code></td><td>${x.calledOrWrote ? 'müşteri (aradı/yazdı/konum verdi)' : 'aramadı'}</td><td>${esc([x.city, x.region].filter(Boolean).join(', '))} ${esc(x.postal || '')} ${mapLink(x.lat, x.lon, 'harita')}</td><td>${x.gps ? mapLink(x.gps.lat, x.gps.lon, 'tam konum ±' + (x.gps.acc ?? '?') + ' m') : '-'}</td><td>${esc(x.org)}</td><td>${esc([x.device, x.browser].filter(Boolean).join(' · '))}</td><td>${x.clicks24}</td><td>${esc(x.last.replace('T', ' ').slice(0, 16))}</td></tr>`).join('');
   return `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Tıklama koruması</title>
 <style>body{font:15px system-ui;margin:24px;max-width:1100px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:8px;text-align:left;vertical-align:top}th{background:#f5f5f5}.k{display:flex;gap:16px;margin:16px 0}.k div{background:#f5f5f5;padding:12px 16px;border-radius:8px}</style>
-<h1>Tıklama koruması (son ${days} gün)</h1>
+<h1>Tıklama koruması (son ${days} gün${only ? ' · ' + esc(only) : ''})</h1>
+<p>Site: ${['', ...(names || [])].map(n => `<a href="?key=${encodeURIComponent(key || '')}&days=${days}${n ? '&site=' + encodeURIComponent(n) : ''}">${n ? esc(n) : 'hepsi'}</a>`).join(' · ')}</p>
 <div class=k><div><b>${o.totalSessions}</b><br>reklam ziyareti</div><div><b>${o.actions}</b><br>arama/WhatsApp</div><div><b>${o.suspicious.length}</b><br>şüpheli IP</div></div>
 <p>Bu liste yalnızca öneridir. Google Ads'te IP engellemeyi sen elle yaparsın (Kampanya → Ayarlar → IP hariç tutmaları). Puan ≥3 olanlar listelenir; Arayan/yazan müşteriler hiçbir zaman listelenmez. IP konumu yaklaşıktır (mobil hatlarda yanlış çıkabilir). Tam konum yalnızca ziyaretçi tarayıcıda izin verirse görünür.</p>
 <h2>Şüpheli IP'ler</h2>
-<table><tr><th>IP<th>Puan<th>Neden<th>24s tıklama<th>Ziyaret<th>Aradı/yazdı<th>Konum (yaklaşık)<th>Operatör<th>Cihaz<th>Son görülme</tr>${rows || '<tr><td colspan=10>Şüpheli IP yok.</td></tr>'}</table>
+<table><tr><th>Site<th>IP<th>Puan<th>Neden<th>24s tıklama<th>Ziyaret<th>Aradı/yazdı<th>Konum (yaklaşık)<th>Operatör<th>Cihaz<th>Son görülme</tr>${rows || '<tr><td colspan=11>Şüpheli IP yok.</td></tr>'}</table>
 <h2>Son ziyaretler (tüm reklam ziyaretçileri)</h2>
-<table><tr><th>IP<th>Durum<th>Yaklaşık konum (IP)<th>Doğrulanmış konum (GPS)<th>Operatör<th>Cihaz<th>Tıklama<th>Son görülme</tr>${recentRows || '<tr><td colspan=8>Henüz kayıt yok.</td></tr>'}</table>`;
+<table><tr><th>Site<th>IP<th>Durum<th>Yaklaşık konum (IP)<th>Doğrulanmış konum (GPS)<th>Operatör<th>Cihaz<th>Tıklama<th>Son görülme</tr>${recentRows || '<tr><td colspan=9>Henüz kayıt yok.</td></tr>'}</table>`;
 }
 
 // ===================== Google Ads IP dışlama =====================
 // ADS_AUTO_EXCLUDE: '0'/yok = kapalı, 'dry' = yalnızca listeye yaz (Ads'e dokunma), '1' = Ads kampanyalarına IP dışlaması ekle.
-// Gerekli gizli değişkenler: GOOGLE_SA_KEY (servis hesabı JSON), ADS_CUSTOMER_ID, ADS_LOGIN_CUSTOMER_ID. İsteğe bağlı: ADS_DEV_TOKEN, ADS_API_VERSION.
+// Gerekli gizli değişkenler: GOOGLE_SA_KEY (servis hesabı JSON), ADS_LOGIN_CUSTOMER_ID (yönetici hesabı). Müşteri Ads hesapları `sites` tablosundadır. İsteğe bağlı: ADS_DEV_TOKEN, ADS_API_VERSION.
 const MAX_EXCL = 450; // kampanya başına Ads sınırı 500
 
 function isPublicV4(ip) {
@@ -209,8 +271,8 @@ function isPublicV4(ip) {
   return !(a === 10 || a === 127 || a === 0 || a >= 224 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 169 && b === 254) || (a === 100 && b >= 64 && b <= 127));
 }
 
-async function queueExclusion(env, ip) {
-  await env.DB.prepare("INSERT OR IGNORE INTO ads_excl (ip, ts, state) VALUES (?, ?, 'pending')").bind(ip, Math.floor(Date.now() / 1000)).run();
+async function queueExclusion(env, cid, ip) {
+  await env.DB.prepare("INSERT OR IGNORE INTO ads_ex (cid, ip, ts, state) VALUES (?, ?, ?, 'pending')").bind(cid, ip, Math.floor(Date.now() / 1000)).run();
 }
 
 const b64u = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -234,8 +296,7 @@ async function adsToken(env) {
   return j.access_token;
 }
 
-async function adsCall(env, path, body) {
-  const cid = String(env.ADS_CUSTOMER_ID || '').replace(/\D/g, '');
+async function adsCall(env, cid, path, body) {
   const h = { 'authorization': 'Bearer ' + await adsToken(env), 'content-type': 'application/json' };
   if (env.ADS_LOGIN_CUSTOMER_ID) h['login-customer-id'] = String(env.ADS_LOGIN_CUSTOMER_ID).replace(/\D/g, '');
   if (env.ADS_DEV_TOKEN) h['developer-token'] = env.ADS_DEV_TOKEN;
@@ -246,60 +307,70 @@ async function adsCall(env, path, body) {
 }
 
 // PMax kampanyaları IP dışlamayı desteklemez; açık diğer kampanyalara eklenir.
-async function adsCampaigns(env) {
-  const j = await adsCall(env, 'googleAds:search', { query: "SELECT campaign.id, campaign.name, campaign.advertising_channel_type FROM campaign WHERE campaign.status = 'ENABLED'" });
+async function adsCampaigns(env, cid) {
+  const j = await adsCall(env, cid, 'googleAds:search', { query: "SELECT campaign.id, campaign.name, campaign.advertising_channel_type FROM campaign WHERE campaign.status = 'ENABLED'" });
   return (j.results || []).map(r => r.campaign).filter(c => c.advertisingChannelType !== 'PERFORMANCE_MAX');
 }
 
-function ipOps(env, camps, ip, neg) {
-  const cid = String(env.ADS_CUSTOMER_ID).replace(/\D/g, '');
+function ipOps(cid, camps, ip, neg) {
   return camps.map(c => ({ create: Object.assign({ campaign: `customers/${cid}/campaigns/${c.id}`, ipBlock: { ipAddress: ip } }, neg ? { negative: true } : {}) }));
 }
 
-async function mutateIp(env, camps, ip, validateOnly) {
+async function mutateIp(env, cid, camps, ip, validateOnly) {
   for (const neg of [true, false]) {
-    try { return await adsCall(env, 'campaignCriteria:mutate', { operations: ipOps(env, camps, ip, neg), partialFailure: true, validateOnly: !!validateOnly }); }
+    try { return await adsCall(env, cid, 'campaignCriteria:mutate', { operations: ipOps(cid, camps, ip, neg), partialFailure: true, validateOnly: !!validateOnly }); }
     catch (e) { if (!neg || !/negative|NEGATIVE/i.test(String(e.message))) throw e; }
   }
 }
 
-async function adsTest(env) {
-  const camps = await adsCampaigns(env);
+async function adsTest(env, cid) {
+  const camps = await adsCampaigns(env, cid);
   // 192.0.2.1 belge amaçlı adrestir; validateOnly=true ile hiçbir şey kaydedilmez
   let validate = 'kampanya yok';
-  if (camps.length) { const r = await mutateIp(env, camps, '192.0.2.1', true); validate = r && r.partialFailureError ? r.partialFailureError.message : 'ok'; }
+  if (camps.length) { const r = await mutateIp(env, cid, camps, '192.0.2.1', true); validate = r && r.partialFailureError ? r.partialFailureError.message : 'ok'; }
   return { campaigns: camps.map(c => ({ id: c.id, name: c.name, type: c.advertisingChannelType })), validate };
 }
 
-async function syncPending(env) {
-  const rows = (await env.DB.prepare("SELECT ip FROM ads_excl WHERE state = 'pending' ORDER BY ts LIMIT 20").all()).results;
+// cid verilmezse bekleyen satırı olan tüm Ads hesapları için çalışır.
+async function syncPending(env, cid) {
+  if (cid) return syncCid(env, cid);
+  const out = {};
+  for (const r of (await env.DB.prepare("SELECT DISTINCT cid FROM ads_ex WHERE state = 'pending'").all()).results) {
+    try { out[r.cid] = await syncCid(env, r.cid); } catch (e) { out[r.cid] = { error: String(e.message).slice(0, 200) }; }
+  }
+  return out;
+}
+
+async function syncCid(env, cid) {
+  const rows = (await env.DB.prepare("SELECT ip FROM ads_ex WHERE cid = ? AND state = 'pending' ORDER BY ts LIMIT 20").bind(cid).all()).results;
   if (!rows.length) return { done: 0 };
-  const total = (await env.DB.prepare("SELECT COUNT(*) n FROM ads_excl WHERE state = 'done'").first()).n;
-  if (total >= MAX_EXCL) { await env.DB.prepare("UPDATE ads_excl SET state='full', note='500 sınırına yaklaşıldı' WHERE state='pending'").run(); return { full: true }; }
-  const camps = await adsCampaigns(env);
+  const total = (await env.DB.prepare("SELECT COUNT(*) n FROM ads_ex WHERE cid = ? AND state = 'done'").bind(cid).first()).n;
+  if (total >= MAX_EXCL) { await env.DB.prepare("UPDATE ads_ex SET state='full', note='500 sınırına yaklaşıldı' WHERE cid = ? AND state='pending'").bind(cid).run(); return { full: true }; }
+  const camps = await adsCampaigns(env, cid);
   if (!camps.length) return { done: 0, note: 'dışlama yapılabilecek açık kampanya yok' };
   let done = 0;
   for (const { ip } of rows.slice(0, MAX_EXCL - total)) {
     try {
-      const r = await mutateIp(env, camps, ip, false);
+      const r = await mutateIp(env, cid, camps, ip, false);
       const res = ((r && r.results) || []).map(x => x.resourceName).filter(Boolean);
       const err = r && r.partialFailureError ? r.partialFailureError.message : '';
-      await env.DB.prepare('UPDATE ads_excl SET state = ?, res = ?, note = ? WHERE ip = ?').bind(res.length ? 'done' : 'error', JSON.stringify(res), err.slice(0, 200), ip).run();
+      await env.DB.prepare('UPDATE ads_ex SET state = ?, res = ?, note = ? WHERE cid = ? AND ip = ?').bind(res.length ? 'done' : 'error', JSON.stringify(res), err.slice(0, 200), cid, ip).run();
       if (res.length) done++;
-    } catch (e) { await env.DB.prepare("UPDATE ads_excl SET state='error', note=? WHERE ip=?").bind(String(e.message).slice(0, 200), ip).run(); }
+    } catch (e) { await env.DB.prepare("UPDATE ads_ex SET state='error', note=? WHERE cid = ? AND ip = ?").bind(String(e.message).slice(0, 200), cid, ip).run(); }
   }
   return { done };
 }
 
 // Geri alma: eklenen tüm IP dışlamalarını Ads'ten kaldırır.
-async function undoAll(env) {
-  const rows = (await env.DB.prepare("SELECT ip, res FROM ads_excl WHERE state = 'done'").all()).results;
+async function undoAll(env, cid) {
+  const rows = (await env.DB.prepare("SELECT ip, res FROM ads_ex WHERE cid = ? AND state = 'done'").bind(cid).all()).results;
   let removed = 0;
   for (let i = 0; i < rows.length; i += 20) {
-    const names = rows.slice(i, i + 20).flatMap(r => JSON.parse(r.res || '[]'));
+    const part = rows.slice(i, i + 20);
+    const names = part.flatMap(r => JSON.parse(r.res || '[]'));
     if (!names.length) continue;
-    await adsCall(env, 'campaignCriteria:mutate', { operations: names.map(n => ({ remove: n })), partialFailure: true });
-    await env.DB.prepare("UPDATE ads_excl SET state='removed' WHERE ip IN (" + rows.slice(i, i + 20).map(() => '?').join(',') + ')').bind(...rows.slice(i, i + 20).map(r => r.ip)).run();
+    await adsCall(env, cid, 'campaignCriteria:mutate', { operations: names.map(n => ({ remove: n })), partialFailure: true });
+    await env.DB.prepare("UPDATE ads_ex SET state='removed' WHERE cid = ? AND ip IN (" + part.map(() => '?').join(',') + ')').bind(cid, ...part.map(r => r.ip)).run();
     removed += names.length;
   }
   return { removed };

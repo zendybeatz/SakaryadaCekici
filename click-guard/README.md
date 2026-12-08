@@ -1,6 +1,21 @@
-# Tıklama koruması (MVP, yalnızca izleme)
+# Tıklama koruması (çoklu site)
 
-Google Ads'ten (`gclid` ile) gelen ziyaretleri kaydeder, şüpheli IP'leri listeler. **Ads ayarlarına dokunmaz.**
+Google Ads'ten (`gclid` ile) gelen ziyaretleri kaydeder, tekrar tıklayanı engeller, istenirse IP'yi Ads hesabından otomatik dışlar. Tek worker birden çok siteye ve Ads hesabına hizmet verir; her sitenin kayıtları, engelleri ve Ads hesabı ayrıdır.
+
+## Yeni site / müşteri ekleme (bilgisayar gerekmez)
+1. Siteye `assets/guard.js` ve `<meta name="guard-endpoint" content="https://click-guard.<hesap>.workers.dev/e">` ekle (telefon numarası koda yazılmaz).
+2. Tarayıcıda aç (tek satır, müşteri başına bir kez):
+   `https://click-guard.<hesap>.workers.dev/sites?key=REPORT_KEY&action=add&origin=musteri.com&name=musteri&ads=123-456-7890&phone=05xx xxx xx xx`
+   - `ads`: müşterinin Google Ads hesap numarası (Ataç Group yönetici hesabına bağlı olmalı). Boş bırakılırsa yalnızca site koruması çalışır, Ads dışlaması yapılmaz.
+   - `phone`: engel ekranındaki "Bizi arayın" numarası.
+3. Siteleri görmek: `/sites?key=REPORT_KEY` · kaldırmak: `&action=remove&origin=musteri.com`
+4. Rapor: `/report?key=REPORT_KEY` (üstteki bağlantılardan site seçilir, `&site=musteri` ile filtrelenir).
+5. Ads: `/ads?key=REPORT_KEY&action=status[&site=musteri]` · `action=test&site=musteri` (bağlantı denemesi, hesapta değişiklik yapmaz) · `action=undo&site=musteri` (o sitenin tüm dışlamalarını geri alır).
+
+Mevcut tek siteli kurulumdan geçiş: `worker/migrate-multisite.sql` (deploy öncesi), deploy, sonra `migrate-multisite-step2.sql`.
+
+---
+(Aşağıdaki ilk kurulum adımları tek seferliktir.)
 
 - `assets/guard.js`: siteye eklenen takip kodu. `<meta name="guard-endpoint">` yoksa hiçbir şey göndermez.
 - `click-guard/worker/`: Cloudflare Worker + D1 (kayıt, kural motoru, `/report` sayfası).

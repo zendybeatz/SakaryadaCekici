@@ -18,8 +18,20 @@
   try { vid = localStorage.getItem('g_vid'); if (!vid) { vid = (crypto.randomUUID ? crypto.randomUUID() : String(Math.random()).slice(2) + Date.now()); localStorage.setItem('g_vid', vid); } } catch (e) {}
 
   /* ---- Koruma ekranı ---- */
-  function showBlock() {
+  /* Telefon: sunucudan (sitenin kayıtlı numarası) gelir; yoksa sayfadaki ilk tel: bağlantısı kullanılır. */
+  function fmtPhone(p) {
+    var m = /^\+90(\d{3})(\d{3})(\d{2})(\d{2})$/.exec(p || '');
+    return m ? '0' + m[1] + ' ' + m[2] + ' ' + m[3] + ' ' + m[4] : (p || '');
+  }
+  function findPhone(p) {
+    if (p) return p;
+    var a = document.querySelector('a[href^="tel:"]:not([data-guard-skip])');
+    return a ? a.getAttribute('href').slice(4).replace(/\s+/g, '') : '';
+  }
+  function showBlock(phone) {
     if (document.getElementById('guard-block')) return;
+    phone = findPhone(phone);
+    var callBtn = phone ? '<a data-guard-skip href="tel:' + phone.replace(/[^+\d]/g, '') + '" style="display:block;background:#E5381C;color:#fff;text-decoration:none;font-weight:800;padding:15px 20px;border-radius:14px;font-size:20px">' + fmtPhone(phone).replace(/[<>&"]/g, '') + '</a>' : '';
     var d = document.createElement('div');
     d.id = 'guard-block';
     d.setAttribute('style', 'position:fixed;top:0;right:0;bottom:0;left:0;z-index:2147483647;background:#F6F5F3;display:flex;align-items:center;justify-content:center;padding:20px;font:16px/1.5 system-ui,-apple-system,Segoe UI,sans-serif;overflow:auto;-webkit-font-smoothing:antialiased');
@@ -28,7 +40,7 @@
       '<h1 style="margin:0 0 12px;font-size:26px;line-height:1.2;font-weight:800;letter-spacing:-.5px"><span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:#E5381C;margin-right:8px;vertical-align:middle"></span>Erişiminiz Kısıtlandı</h1>' +
       '<p style="margin:0 0 14px;color:#4A4A4A">Bu site <b>AG</b> tarafından sahte tıklamalara karşı korunmaktadır. Şüpheli aktivite nedeniyle erişiminiz geçici olarak kısıtlanmıştır.</p>' +
       '<p style="margin:0 0 20px;color:#4A4A4A">Bunun bir hata olduğunu düşünüyorsanız ve çekiciye ihtiyacınız varsa bizi arayın:</p>' +
-      '<a data-guard-skip href="tel:+905368170589" style="display:block;background:#E5381C;color:#fff;text-decoration:none;font-weight:800;padding:15px 20px;border-radius:14px;font-size:20px">0536 817 05 89</a>' +
+      callBtn +
       '<button type="button" id="guard-how" style="margin-top:12px;background:#16181C;color:#fff;border:0;border-radius:14px;padding:13px 20px;font:700 16px system-ui,sans-serif;cursor:pointer;width:100%">Nasıl Çalışır?</button>' +
       '<p id="guard-how-t" style="display:none;margin:14px 0 0;color:#6B6B6B;font-size:14px;text-align:left">Reklam tıklamalarında kısa sürede tekrarlayan, arama yapmadan sürekli giriş-çıkış yapan ve bot benzeri davranışlar otomatik olarak algılanır. Arayan veya WhatsApp ile yazan gerçek müşteriler hiçbir zaman engellenmez.</p>' +
       '<p style="margin:22px 0 0;color:#9A9A9A;font-size:13px">AG tarafından korunmaktadır</p></div>';
@@ -40,7 +52,7 @@
   try {
     fetch(ORIGIN + '/b?vid=' + encodeURIComponent(vid || ''), { mode: 'cors', cache: 'no-store' })
       .then(function (r) { return r.ok ? r.json() : null; })
-      .then(function (j) { if (j && j.blocked) showBlock(); })
+      .then(function (j) { if (j && j.blocked) showBlock(j.phone); })
       .catch(function () {});
   } catch (e) {}
 
