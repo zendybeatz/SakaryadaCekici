@@ -164,7 +164,9 @@ export default {
         const name = c => (all.find(x => digits(x.ads) === c) || {}).name || null;
         const rows = (cid ? await env.DB.prepare('SELECT cid,ip,ts,state,note FROM ads_ex WHERE cid = ? ORDER BY ts DESC LIMIT 200').bind(cid).all()
                           : await env.DB.prepare('SELECT cid,ip,ts,state,note FROM ads_ex ORDER BY ts DESC LIMIT 200').all()).results;
-        return Response.json({ mode: env.ADS_AUTO_EXCLUDE || '0', sites: all.map(x => ({ name: x.name, host: x.origin, ads: x.ads, phone: x.phone })), rows: rows.map(r => ({ site: name(r.cid), ...r })) });
+        const data = { mode: env.ADS_AUTO_EXCLUDE || '0', sites: all.map(x => ({ name: x.name, host: x.origin, ads: x.ads, phone: x.phone })), rows: rows.map(r => ({ site: name(r.cid), ...r })) };
+        if (url.searchParams.get('json') === '1') return Response.json(data);
+        return new Response(statusHtml(data, url.searchParams.get('key'), nm), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
       } catch (e) { return Response.json({ error: String(e && e.message || e) }, { status: 500 }); }
     }
     return new Response('click-guard', { status: 200 });
@@ -251,11 +253,34 @@ function html(o, days, only, names, key) {
 <h1>Tıklama koruması (son ${days} gün${only ? ' · ' + esc(only) : ''})</h1>
 <p>Site: ${['', ...(names || [])].map(n => `<a href="?key=${encodeURIComponent(key || '')}&days=${days}${n ? '&site=' + encodeURIComponent(n) : ''}">${n ? esc(n) : 'hepsi'}</a>`).join(' · ')}</p>
 <div class=k><div><b>${o.totalSessions}</b><br>reklam ziyareti</div><div><b>${o.actions}</b><br>arama/WhatsApp</div><div><b>${o.suspicious.length}</b><br>şüpheli IP</div></div>
-<p>Bu liste yalnızca öneridir. Google Ads'te IP engellemeyi sen elle yaparsın (Kampanya → Ayarlar → IP hariç tutmaları). Puan ≥3 olanlar listelenir; Arayan/yazan müşteriler hiçbir zaman listelenmez. IP konumu yaklaşıktır (mobil hatlarda yanlış çıkabilir). Tam konum yalnızca ziyaretçi tarayıcıda izin verirse görünür.</p>
+<p><a href="/ads?key=${encodeURIComponent(key || '')}&action=status">Ads'ten dışlanan IP'ler ve durum</a></p>
+<p>Bu liste şüpheli IP'leri gösterir. Sabit hat IP'leri tekrar tıklayınca Ads'ten otomatik dışlanır (dışlananları yukarıdaki bağlantıdan görürsün); mobil operatör IP'leri sadece sitede engellenir. Puan ≥3 olanlar listelenir; Arayan/yazan müşteriler hiçbir zaman listelenmez. IP konumu yaklaşıktır (mobil hatlarda yanlış çıkabilir). Tam konum yalnızca ziyaretçi tarayıcıda izin verirse görünür.</p>
 <h2>Şüpheli IP'ler</h2>
 <table><tr><th>Site<th>IP<th>Puan<th>Neden<th>24s tıklama<th>Ziyaret<th>Aradı/yazdı<th>Konum (yaklaşık)<th>Operatör<th>Cihaz<th>Son görülme</tr>${rows || '<tr><td colspan=11>Şüpheli IP yok.</td></tr>'}</table>
 <h2>Son ziyaretler (tüm reklam ziyaretçileri)</h2>
 <table><tr><th>Site<th>IP<th>Durum<th>Yaklaşık konum (IP)<th>Doğrulanmış konum (GPS)<th>Operatör<th>Cihaz<th>Tıklama<th>Son görülme</tr>${recentRows || '<tr><td colspan=9>Henüz kayıt yok.</td></tr>'}</table>`;
+}
+
+// Okunabilir "Ads IP engelleme durumu" sayfası (ham JSON için &json=1).
+function statusHtml(d, key, only) {
+  const k = encodeURIComponent(key || '');
+  const fmtAds = a => { const s = String(a || '').replace(/\D/g, ''); return s.length === 10 ? s.slice(0, 3) + '-' + s.slice(3, 6) + '-' + s.slice(6) : (s || '—'); };
+  const fmtTime = t => new Date(t * 1000).toLocaleString('tr-TR', { timeZone: 'Europe/Istanbul', day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const stateTxt = { done: '✅ Dışlandı', pending: '⏳ Sırada', error: '⚠️ Hata', removed: '↩️ Geri alındı', full: '🚫 Ads sınırı doldu' };
+  const modeTxt = d.mode === '1' ? '🟢 Açık: tekrar tıklayan IP\'ler Ads\'ten otomatik dışlanıyor' : d.mode === 'dry' ? '🟡 Deneme: sadece listeye yazılıyor, Ads\'e dokunulmuyor' : '⚪ Kapalı';
+  const cnt = n => d.rows.filter(r => r.site === n && r.state === 'done').length;
+  const siteRows = d.sites.map(s => `<tr><td><b>${esc(s.name)}</b></td><td>${esc(s.host)}</td><td>${s.ads ? esc(fmtAds(s.ads)) : '<i>bağlı değil</i>'}</td><td>${esc(s.phone || '—')}</td><td>${s.ads ? cnt(s.name) : '—'}</td><td><a href="/report?key=${k}&site=${encodeURIComponent(s.name)}">Rapor</a>${s.ads ? ` · <a href="/ads?key=${k}&action=undo&site=${encodeURIComponent(s.name)}" onclick="return confirm('${esc(s.name)} için dışlanan tüm IP\\'ler Ads\\'ten kaldırılacak. Emin misin?')">Hepsini geri al</a>` : ''}</td></tr>`).join('');
+  const ipRows = d.rows.map(r => `<tr><td>${esc(r.site || '—')}</td><td><code>${esc(r.ip)}</code></td><td>${esc(fmtTime(r.ts))}</td><td>${stateTxt[r.state] || esc(r.state)}</td><td>${esc(r.note || '')}</td></tr>`).join('');
+  return `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Ads IP engelleme</title>
+<style>body{font:15px system-ui;margin:24px;max-width:1000px;line-height:1.5}table{border-collapse:collapse;width:100%;margin:8px 0 24px}td,th{border-bottom:1px solid #ddd;padding:8px;text-align:left;vertical-align:top}th{background:#f5f5f5}.b{background:#f5f5f5;padding:12px 16px;border-radius:8px;margin:12px 0}.m{color:#555}</style>
+<h1>Ads IP engelleme durumu${only ? ' · ' + esc(only) : ''}</h1>
+<div class=b><b>Otomatik dışlama:</b> ${modeTxt}<br><b>Toplam dışlanan IP:</b> ${d.rows.filter(r => r.state === 'done').length}</div>
+<h2>Siteler ve Ads hesapları</h2>
+<table><tr><th>Ad<th>Site<th>Ads hesabı<th>Telefon<th>Dışlanan IP<th>İşlem</tr>${siteRows || '<tr><td colspan=6>Kayıtlı site yok.</td></tr>'}</table>
+<h2>Dışlanan IP'ler</h2>
+<table><tr><th>Site<th>IP<th>Zaman<th>Durum<th>Not</tr>${ipRows || '<tr><td colspan=5>Henüz Ads\'ten dışlanan IP yok. Aynı sabit hat IP\'sinden 2 reklam tıklaması gelince burada görünür.</td></tr>'}</table>
+<p class=m><b>Nasıl çalışır:</b> Aynı IP'den 24 saat içinde 2 reklam tıklaması gelirse, o IP site tarafında engellenir ve Ads kampanyasından dışlanır. İlk tıklama her zaman ücretlenir. Mobil operatör IP'leri (Turkcell, Vodafone, Avea) çok kişi paylaştığı için Ads'e gönderilmez; sadece sitede engellenir. Arayan veya WhatsApp'tan yazan kişi hiçbir zaman engellenmez.</p>
+<p class=m><a href="/ads?key=${k}&action=status&json=1${only ? '&site=' + encodeURIComponent(only) : ''}">Ham veri (JSON)</a></p>`;
 }
 
 // ===================== Google Ads IP dışlama =====================
