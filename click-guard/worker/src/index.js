@@ -96,6 +96,16 @@ export default {
           s(ua, 250), s(d.path, 120), s(d.ref, 200), i(d.dur), i(d.inter), i(d.sw), i(d.sh), s(d.lang, 20), s(d.tz, 40), s(cf.city, 60), s(cf.region, 60), dv.device, dv.browser,
           num(cf.latitude), num(cf.longitude), s(cf.postalCode, 12), num(d.glat), num(d.glon), i(d.gacc), ipKey(req.headers.get('CF-Connecting-IP')), site.name)
         .run();
+      // Sıkı mod (STRICT_SITES): reklamdan girip dokunmadan hemen çıkan ziyaretçi ilk çıkışında engellenir ve (sabit hat ise) Ads'ten dışlanır.
+      if (d.type === 'leave' && isStrict(env, site) && isBounce(d, env)) {
+        const rawIp = req.headers.get('CF-Connecting-IP') || '';
+        const ipk0 = ipKey(rawIp), vid0 = s(d.vid, 60) || '';
+        ctx.waitUntil((async () => {
+          const rs = (await env.DB.prepare("SELECT type FROM events WHERE ts > ? AND site = ? AND (ipk = ? OR (vid = ? AND vid != '')) AND type IN ('call','wa','geo')").bind(Math.floor(Date.now() / 1000) - DAY, site.name, ipk0, vid0).all()).results;
+          if (rs.length) return; // aradı/yazdı/konum verdi: korumalı
+          await tryExclude(env, site, rawIp, cf.asn);
+        })().catch(() => {}));
+      }
       return new Response(null, { status: 204, headers: cors });
     }
 
@@ -109,14 +119,13 @@ export default {
       const ipk = ipKey(req.headers.get('CF-Connecting-IP'));
       const vid = (url.searchParams.get('vid') || '').slice(0, 60);
       const since = Math.floor(Date.now() / 1000) - DAY;
-      const rows = (await env.DB.prepare("SELECT type,gclid,vid,ip,ipk FROM events WHERE ts > ? AND site = ? AND (ipk = ? OR (vid = ? AND vid != ''))").bind(since, site.name, ipk, vid).all()).results;
-      const blocked = decideBlock(rows, ipk, vid, env);
-      // Reklamdan para kesilmesin: yalnızca IP kuralıyla yakalanan, sade IPv4 adresleri Ads dışlama kuyruğuna alınır
+      const rows = (await env.DB.prepare("SELECT type,gclid,vid,ip,ipk,dur,inter FROM events WHERE ts > ? AND site = ? AND (ipk = ? OR (vid = ? AND vid != ''))").bind(since, site.name, ipk, vid).all()).results;
+      const asn = String((req.cf || {}).asn || '');
+      const strictHit = isStrict(env, site) && strictBounced(rows, env);
+      const blocked = strictHit || decideBlock(rows, ipk, vid, env, asn);
+      // Reklamdan para kesilmesin: yalnızca IP kuralıyla (veya sıkı mod çıkışıyla) yakalanan, sade IPv4 adresleri Ads dışlama kuyruğuna alınır
       const rawIp = req.headers.get('CF-Connecting-IP') || '';
-      if (blocked && site.ads && env.ADS_AUTO_EXCLUDE && env.ADS_AUTO_EXCLUDE !== '0' && ipRuleHit(rows, ipk, env) && isPublicV4(rawIp)
-          && !(env.ADS_SKIP_ASN || '16135,15924,20978').split(',').map(x => x.trim()).includes(String((req.cf || {}).asn))) {
-        ctx.waitUntil(queueExclusion(env, digits(site.ads), rawIp).then(() => env.ADS_AUTO_EXCLUDE === '1' ? syncPending(env, digits(site.ads)) : null).catch(() => {}));
-      }
+      if (blocked && (strictHit || ipRuleHit(rows, ipk, env, asn))) ctx.waitUntil(tryExclude(env, site, rawIp, (req.cf || {}).asn).catch(() => {}));
       return new Response(JSON.stringify({ blocked, phone: blocked ? ph : null }), { headers: hdr });
     }
 
@@ -178,19 +187,40 @@ export default {
   },
 };
 
+// ---- Sıkı mod ----
+// STRICT_SITES="ankarada" (site adları, virgülle). Reklamdan girip etkileşimsiz (scroll/dokunma yok) ve STRICT_MIN_SECONDS'tan kısa kalıp çıkan ziyaret "bounce"tur.
+const isStrict = (env, site) => (env.STRICT_SITES || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean).includes(String(site && site.name || '').toLowerCase());
+const isBounce = (r, env) => !(+r.inter) && (+r.dur || 0) < (+env.STRICT_MIN_SECONDS || 15);
+function strictBounced(rows, env) {
+  if (rows.some(r => r.type === 'call' || r.type === 'wa' || r.type === 'geo')) return false;
+  return rows.some(r => r.type === 'leave' && isBounce(r, env));
+}
+// Sabit hat IPv4'ü Ads kampanyasından dışlama kuyruğuna alır (mobil operatör ve IPv6 dışlanmaz: Ads IPv6'yı desteklemez, mobil IP çok kişiyle paylaşılır).
+async function tryExclude(env, site, rawIp, asn) {
+  if (!site.ads || !env.ADS_AUTO_EXCLUDE || env.ADS_AUTO_EXCLUDE === '0' || !isPublicV4(rawIp)) return;
+  if ((env.ADS_SKIP_ASN || '16135,15924,20978').split(',').map(x => x.trim()).includes(String(asn))) return;
+  await queueExclusion(env, digits(site.ads), rawIp);
+  if (env.ADS_AUTO_EXCLUDE === '1') await syncPending(env, digits(site.ads));
+}
+
 // Engel kararı: arayan/yazan/konum paylaşan asla engellenmez.
 // Aynı cihaz kimliği BLOCK_CLICKS (3) veya aynı IP BLOCK_IP_CLICKS (5) farklı reklam tıklaması yaparsa engellenir.
-function decideBlock(rows, ipk, vid, env) {
+// Mobil operatör IP'leri (CGNAT) çok kişiyle paylaşıldığı için eşik daha yüksek: BLOCK_MOBILE_IP_CLICKS (5). Sabit hatta BLOCK_IP_CLICKS (2).
+function ipLimit(env, asn) {
+  const mobile = (env.ADS_SKIP_ASN || '16135,15924,20978').split(',').map(x => x.trim()).includes(String(asn));
+  return mobile ? (+env.BLOCK_MOBILE_IP_CLICKS || 5) : (+env.BLOCK_IP_CLICKS || 2);
+}
+function decideBlock(rows, ipk, vid, env, asn) {
   if (!rows.length) return false;
   if (rows.some(r => r.type === 'call' || r.type === 'wa' || r.type === 'geo')) return false;
   const byVid = new Set(rows.filter(r => vid && r.vid === vid).map(r => r.gclid)).size;
   const byIp = new Set(rows.filter(r => (r.ipk || ipKey(r.ip)) === ipk).map(r => r.gclid)).size;
-  return byVid >= (+env.BLOCK_CLICKS || 3) || byIp >= (+env.BLOCK_IP_CLICKS || 5);
+  return byVid >= (+env.BLOCK_CLICKS || 3) || byIp >= ipLimit(env, asn);
 }
 
-function ipRuleHit(rows, ipk, env) {
+function ipRuleHit(rows, ipk, env, asn) {
   if (rows.some(r => r.type === 'call' || r.type === 'wa' || r.type === 'geo')) return false;
-  return new Set(rows.filter(r => (r.ipk || ipKey(r.ip)) === ipk).map(r => r.gclid)).size >= (+env.BLOCK_IP_CLICKS || 5);
+  return new Set(rows.filter(r => (r.ipk || ipKey(r.ip)) === ipk).map(r => r.gclid)).size >= ipLimit(env, asn);
 }
 
 function analyze(rows, env) {
@@ -246,8 +276,9 @@ function analyze(rows, env) {
 const mapLink = (lat, lon, label) => (lat == null ? '' : `<a href="https://maps.google.com/?q=${lat},${lon}" target=_blank rel=noopener>${esc(label)}</a>`);
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 function html(o, days, only, names, key) {
-  const rows = o.suspicious.map(x => `<tr><td>${esc(x.site)}</td><td><code>${esc(x.ip)}</code></td><td>${x.score}</td><td>${esc(x.reasons.join('; '))}</td><td>${x.clicks24}</td><td>${x.sessions}</td><td>${x.calledOrWrote ? 'evet' : 'hayır'}</td><td>${esc([x.city, x.region, x.country].filter(Boolean).join(', '))}</td><td>${esc(x.org)}</td><td>${esc([x.device, x.browser].filter(Boolean).join(' · '))}</td><td>${esc(x.last.replace('T', ' ').slice(0, 16))}</td></tr>`).join('');
-  const recentRows = (o.recent || []).map(x => `<tr><td>${esc(x.site)}</td><td><code>${esc(x.ip)}</code></td><td>${x.calledOrWrote ? 'müşteri (aradı/yazdı/konum verdi)' : 'aramadı'}</td><td>${esc([x.city, x.region].filter(Boolean).join(', '))} ${esc(x.postal || '')} ${mapLink(x.lat, x.lon, 'harita')}</td><td>${x.gps ? mapLink(x.gps.lat, x.gps.lon, 'tam konum ±' + (x.gps.acc ?? '?') + ' m') : '-'}</td><td>${esc(x.org)}</td><td>${esc([x.device, x.browser].filter(Boolean).join(' · '))}</td><td>${x.clicks24}</td><td>${esc(x.last.replace('T', ' ').slice(0, 16))}</td></tr>`).join('');
+  const fmtIso = iso => new Date(iso).toLocaleString('tr-TR', { timeZone: 'Europe/Istanbul', day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false });
+  const rows = o.suspicious.map(x => `<tr><td>${esc(x.site)}</td><td><code>${esc(x.ip)}</code></td><td>${x.score}</td><td>${esc(x.reasons.join('; '))}</td><td>${x.clicks24}</td><td>${x.sessions}</td><td>${x.calledOrWrote ? 'evet' : 'hayır'}</td><td>${esc([x.city, x.region, x.country].filter(Boolean).join(', '))}</td><td>${esc(x.org)}</td><td>${esc([x.device, x.browser].filter(Boolean).join(' · '))}</td><td>${esc(fmtIso(x.last))}</td></tr>`).join('');
+  const recentRows = (o.recent || []).map(x => `<tr><td>${esc(x.site)}</td><td><code>${esc(x.ip)}</code></td><td>${x.calledOrWrote ? 'müşteri (aradı/yazdı/konum verdi)' : 'aramadı'}</td><td>${esc([x.city, x.region].filter(Boolean).join(', '))} ${esc(x.postal || '')} ${mapLink(x.lat, x.lon, 'harita')}</td><td>${x.gps ? mapLink(x.gps.lat, x.gps.lon, 'tam konum ±' + (x.gps.acc ?? '?') + ' m') : '-'}</td><td>${esc(x.org)}</td><td>${esc([x.device, x.browser].filter(Boolean).join(' · '))}</td><td>${x.clicks24}</td><td>${esc(fmtIso(x.last))}</td></tr>`).join('');
   return `<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1"><title>Tıklama koruması</title>
 <style>body{font:15px system-ui;margin:24px;max-width:1100px}table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #ddd;padding:8px;text-align:left;vertical-align:top}th{background:#f5f5f5}.k{display:flex;gap:16px;margin:16px 0}.k div{background:#f5f5f5;padding:12px 16px;border-radius:8px}</style>
 <h1>Tıklama koruması (son ${days} gün${only ? ' · ' + esc(only) : ''})</h1>
