@@ -96,13 +96,17 @@ export default {
           s(ua, 250), s(d.path, 120), s(d.ref, 200), i(d.dur), i(d.inter), i(d.sw), i(d.sh), s(d.lang, 20), s(d.tz, 40), s(cf.city, 60), s(cf.region, 60), dv.device, dv.browser,
           num(cf.latitude), num(cf.longitude), s(cf.postalCode, 12), num(d.glat), num(d.glon), i(d.gacc), ipKey(req.headers.get('CF-Connecting-IP')), site.name)
         .run();
-      // Sıkı mod (STRICT_SITES): reklamdan girip dokunmadan hemen çıkan ziyaretçi ilk çıkışında engellenir ve (sabit hat ise) Ads'ten dışlanır.
-      if (d.type === 'leave' && isStrict(env, site) && isBounce(d, env)) {
+      // Sıkı mod (STRICT_SITES): reklamdan girip arama/WhatsApp/konum vermeden çıkan ziyaretçi ilk çıkışında engellenir ve (sabit hat ise) Ads'ten dışlanır.
+      // Sitede başka sayfaya geçen kişi çıkmış sayılmaz: çıkıştan STRICT_WAIT_SECONDS (25) sonra aynı oturumda yeni kayıt yoksa karar verilir.
+      if (d.type === 'leave' && isStrict(env, site)) {
         const rawIp = req.headers.get('CF-Connecting-IP') || '';
-        const ipk0 = ipKey(rawIp), vid0 = s(d.vid, 60) || '';
+        const ipk0 = ipKey(rawIp), vid0 = s(d.vid, 60) || '', sid0 = s(d.sid, 40) || '', t0 = Math.floor(Date.now() / 1000);
         ctx.waitUntil((async () => {
-          const rs = (await env.DB.prepare("SELECT type FROM events WHERE ts > ? AND site = ? AND (ipk = ? OR (vid = ? AND vid != '')) AND type IN ('call','wa','geo')").bind(Math.floor(Date.now() / 1000) - DAY, site.name, ipk0, vid0).all()).results;
-          if (rs.length) return; // aradı/yazdı/konum verdi: korumalı
+          await new Promise(r => setTimeout(r, (+env.STRICT_WAIT_SECONDS || 25) * 1000));
+          const act = (await env.DB.prepare("SELECT 1 FROM events WHERE ts > ? AND site = ? AND (ipk = ? OR (vid = ? AND vid != '')) AND type IN ('call','wa','geo') LIMIT 1").bind(t0 - DAY, site.name, ipk0, vid0).all()).results;
+          if (act.length) return; // aradı/yazdı/konum verdi: korumalı
+          const more = (await env.DB.prepare("SELECT 1 FROM events WHERE ts >= ? AND site = ? AND sid = ? AND type != 'leave' LIMIT 1").bind(t0, site.name, sid0).all()).results;
+          if (more.length) return; // sitede başka sayfaya geçti / geri döndü: hâlâ geziyor
           await tryExclude(env, site, rawIp, cf.asn);
         })().catch(() => {}));
       }
@@ -119,9 +123,9 @@ export default {
       const ipk = ipKey(req.headers.get('CF-Connecting-IP'));
       const vid = (url.searchParams.get('vid') || '').slice(0, 60);
       const since = Math.floor(Date.now() / 1000) - DAY;
-      const rows = (await env.DB.prepare("SELECT type,gclid,vid,ip,ipk,dur,inter FROM events WHERE ts > ? AND site = ? AND (ipk = ? OR (vid = ? AND vid != ''))").bind(since, site.name, ipk, vid).all()).results;
+      const rows = (await env.DB.prepare("SELECT type,gclid,vid,ip,ipk,sid,ts FROM events WHERE ts > ? AND site = ? AND (ipk = ? OR (vid = ? AND vid != ''))").bind(since, site.name, ipk, vid).all()).results;
       const asn = String((req.cf || {}).asn || '');
-      const strictHit = isStrict(env, site) && strictBounced(rows, env);
+      const strictHit = isStrict(env, site) && strictBounced(rows, env, Math.floor(Date.now() / 1000));
       const blocked = strictHit || decideBlock(rows, ipk, vid, env, asn);
       // Reklamdan para kesilmesin: yalnızca IP kuralıyla (veya sıkı mod çıkışıyla) yakalanan, sade IPv4 adresleri Ads dışlama kuyruğuna alınır
       const rawIp = req.headers.get('CF-Connecting-IP') || '';
@@ -188,12 +192,13 @@ export default {
 };
 
 // ---- Sıkı mod ----
-// STRICT_SITES="ankarada" (site adları, virgülle). Reklamdan girip etkileşimsiz (scroll/dokunma yok) ve STRICT_MIN_SECONDS'tan kısa kalıp çıkan ziyaret "bounce"tur.
+// STRICT_SITES="ankarada,..." (site adları, virgülle). Reklamdan girip arama/WhatsApp/konum vermeden çıkan ziyaretçi, dokunma ve süreye bakılmaksızın ilk çıkışında engellenir.
 const isStrict = (env, site) => (env.STRICT_SITES || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean).includes(String(site && site.name || '').toLowerCase());
-const isBounce = (r, env) => !(+r.inter) && (+r.dur || 0) < (+env.STRICT_MIN_SECONDS || 15);
-function strictBounced(rows, env) {
+// Çıkışı (leave) en az STRICT_WAIT_SECONDS+5 sn önce olmuş ve o oturumda sonrasında kayıt olmayan, arama/yazma da yapmamış ziyaretçi "bounce"tur.
+function strictBounced(rows, env, now) {
   if (rows.some(r => r.type === 'call' || r.type === 'wa' || r.type === 'geo')) return false;
-  return rows.some(r => r.type === 'leave' && isBounce(r, env));
+  const grace = (+env.STRICT_WAIT_SECONDS || 25) + 5;
+  return rows.some(r => r.type === 'leave' && r.ts < now - grace && !rows.some(x => x.sid === r.sid && x.ts > r.ts));
 }
 // Sabit hat IPv4'ü Ads kampanyasından dışlama kuyruğuna alır (mobil operatör ve IPv6 dışlanmaz: Ads IPv6'yı desteklemez, mobil IP çok kişiyle paylaşılır).
 async function tryExclude(env, site, rawIp, asn) {

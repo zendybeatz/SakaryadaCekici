@@ -15,7 +15,7 @@ Google Ads'ten (`gclid` ile) gelen ziyaretleri kaydeder, tekrar tıklayanı enge
 Mevcut tek siteli kurulumdan geçiş: `worker/migrate-multisite.sql` (deploy öncesi), deploy, sonra `migrate-multisite-step2.sql`.
 
 ## Sıkı mod (site bazlı)
-`STRICT_SITES` değişkenine site adı yazılırsa (ör. `ankarada`, virgülle birden çok) o sitede: reklamdan girip etkileşimsiz (scroll/dokunma yok) ve `STRICT_MIN_SECONDS` (15 sn) altında çıkan, arama/WhatsApp/konum vermeyen ziyaretçi **ilk çıkışta** engellenir. Sabit hat IPv4'leri aynı anda Ads'ten dışlanır (`ADS_AUTO_EXCLUDE=1`); mobil operatör ve IPv6 adresleri yalnızca sitede engellenir (Ads IPv6'yı desteklemez, mobil IP çok kişiyle paylaşılır). Dashboard'daki değişkenler `wrangler.toml`'da yoksa `wrangler deploy` onları silebilir; değişkeni Cloudflare panelinden ekle.
+`STRICT_SITES` değişkenine site adı yazılırsa (virgülle birden çok) o sitede: reklamdan girip arama/WhatsApp/konum vermeden çıkan ziyaretçi, dokunma ve süreye bakılmadan **ilk çıkışta** engellenir. Çıkıştan `STRICT_WAIT_SECONDS` (25 sn) sonra aynı oturumda yeni kayıt (başka sayfa) veya arama/yazma yoksa karar verilir. Sabit hat IPv4'leri aynı anda Ads'ten dışlanır (`ADS_AUTO_EXCLUDE=1`); mobil operatör ve IPv6 adresleri yalnızca sitede engellenir (Ads IPv6'yı desteklemez, mobil IP çok kişiyle paylaşılır). Google dışlamayı birkaç dakikada uygular. Değişkenler Cloudflare panelinden yönetilir (`wrangler deploy` onları silebilir).
 
 ---
 (Aşağıdaki ilk kurulum adımları tek seferliktir.)
